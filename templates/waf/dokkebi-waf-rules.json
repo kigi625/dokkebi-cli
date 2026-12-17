@@ -1,0 +1,339 @@
+{
+  "generatedBy": "dokkebi-cli/wafRules",
+  "meta": {
+    "enabled": true,
+    "securityLevel": "strict",
+    "projectName": "my-dokkebi-app",
+    "allowedOrigins": [
+      "https://app.example.com",
+      "https://admin.example.com"
+    ],
+    "originsDerived": false,
+    "requireOrigin": true,
+    "allowPreflight": true,
+    "originPolicy": "block-no-origin-and-unknown-origin",
+    "heuristic": true,
+    "loginRoute": "/api/auth/login",
+    "frameworkLimits": "isolate 단위 — 분산 공격은 엣지 규칙이 담당 (docs/waf.md)",
+    "rulesetPhases": {
+      "custom": "http_request_firewall_custom",
+      "rateLimit": "http_ratelimit"
+    },
+    "notes": [
+      "Origin 헤더가 없는 요청도 차단합니다 (기본값). 같은 출처(same-origin) 네이티브 앱/서버 호출을 의도적으로 허용하려면 security.waf.requireOrigin=false 로 설정하세요 — docs/waf.md 참고."
+    ]
+  },
+  "customRuleset": {
+    "name": "dokkebi-waf-custom",
+    "kind": "zone",
+    "phase": "http_request_firewall_custom",
+    "rules": [
+      {
+        "ref": "dokkebi-block-unknown-origin",
+        "enabled": true,
+        "action": "block",
+        "expression": "(http.request.uri.path in {\"/api/_dokkebi/db\" \"/api/_dokkebi/log\"}) and (not (http.request.headers[\"origin\"] in {\"https://app.example.com\" \"https://admin.example.com\"}))",
+        "description": "Dokkebi: DB/Log 프록시 요청의 Origin 이 허용 목록에 없으면 차단 (방어 레이어 — Origin 은 조작 가능하며 최종 권한은 SQL allowlist/Tenant/Authorization 입니다)."
+      },
+      {
+        "ref": "dokkebi-block-invalid-method",
+        "enabled": true,
+        "action": "block",
+        "expression": "((http.request.uri.path in {\"/api/_dokkebi/db\" \"/api/_dokkebi/log\"}) and not (http.request.method in {\"POST\" \"OPTIONS\"})) or ((http.request.uri.path eq \"/api/_dokkebi/handshake\") and not (http.request.method in {\"GET\" \"POST\" \"OPTIONS\"}))",
+        "description": "Dokkebi 내부 API 메서드 제한: db/log 는 POST 전용 (CORS 프리플라이트 OPTIONS 허용), handshake 는 GET(공개키 조회)/POST(세션 생성) 전용."
+      },
+      {
+        "ref": "dokkebi-challenge-unknown-origin-handshake",
+        "enabled": true,
+        "action": "managed_challenge",
+        "expression": "(http.request.uri.path eq \"/api/_dokkebi/handshake\") and (not (http.request.headers[\"origin\"] in {\"https://app.example.com\" \"https://admin.example.com\"}))",
+        "description": "Dokkebi: 허용 목록 밖 Origin 의 핸드셰이크는 매니지드 챌린지 (차단 아님 — 정상 크롤러/프리뷰는 챌린지를 풀 수 있음)."
+      },
+      {
+        "ref": "dokkebi-challenge-sqli-probe",
+        "enabled": true,
+        "action": "managed_challenge",
+        "expression": "(http.request.uri.path eq \"/api/_dokkebi/db\") and (http.request.uri.query matches \"(?i).*(union([+]|[[:space:]]|%20)+(all([+]|[[:space:]]|%20)+)?select|(^|[^a-z0-9_])or([+]|[[:space:]]|%20)+[0-9]{1,10}([+]|[[:space:]]|%20)*=([+]|[[:space:]]|%20)*[0-9]{1,10}|sleep[(]|pg_sleep[(]|benchmark[(]|information_schema|xp_cmdshell).*\")",
+        "description": "휴리스틱 — SQL 인젝션 탐침 패턴(URI/쿼리)에 매니지드 챌린지. 주의: DB 본문은 AES-256-GCM 암호화라 엣지가 SQL 을 볼 수 없고, 이 규칙은 SQL allowlist 를 대체하지 않습니다."
+      }
+    ]
+  },
+  "rateLimitRuleset": {
+    "name": "dokkebi-waf-ratelimit",
+    "kind": "zone",
+    "phase": "http_ratelimit",
+    "rules": [
+      {
+        "ref": "dokkebi-ratelimit-handshake",
+        "enabled": true,
+        "action": "block",
+        "action_parameters": {
+          "response": {
+            "status_code": 429,
+            "content_type": "application/json",
+            "content": "{\"ok\":false,\"error\":\"rate_limited\",\"code\":\"EDGE_RATE_LIMIT\"}"
+          }
+        },
+        "ratelimit": {
+          "characteristics": [
+            "ip.src"
+          ],
+          "period": 60,
+          "requests_per_period": 20,
+          "mitigation_timeout": 600,
+          "counting_expression": "(http.request.uri.path eq \"/api/_dokkebi/handshake\")"
+        },
+        "description": "Dokkebi /api/_dokkebi/handshake 레이트리밋 — IP 당 20 요청 / 60초, 제한 초과 시 600초 동안 429. (프레임워크의 isolate 단위 제한을 엣지에서 보완)"
+      },
+      {
+        "ref": "dokkebi-ratelimit-db",
+        "enabled": true,
+        "action": "block",
+        "action_parameters": {
+          "response": {
+            "status_code": 429,
+            "content_type": "application/json",
+            "content": "{\"ok\":false,\"error\":\"rate_limited\",\"code\":\"EDGE_RATE_LIMIT\"}"
+          }
+        },
+        "ratelimit": {
+          "characteristics": [
+            "ip.src"
+          ],
+          "period": 60,
+          "requests_per_period": 1200,
+          "mitigation_timeout": 300,
+          "counting_expression": "(http.request.uri.path eq \"/api/_dokkebi/db\")"
+        },
+        "description": "Dokkebi /api/_dokkebi/db 레이트리밋 — IP 당 1200 요청 / 60초, 제한 초과 시 300초 동안 429. (프레임워크의 isolate 단위 제한을 엣지에서 보완)"
+      },
+      {
+        "ref": "dokkebi-ratelimit-log",
+        "enabled": true,
+        "action": "block",
+        "action_parameters": {
+          "response": {
+            "status_code": 429,
+            "content_type": "application/json",
+            "content": "{\"ok\":false,\"error\":\"rate_limited\",\"code\":\"EDGE_RATE_LIMIT\"}"
+          }
+        },
+        "ratelimit": {
+          "characteristics": [
+            "ip.src"
+          ],
+          "period": 60,
+          "requests_per_period": 600,
+          "mitigation_timeout": 300,
+          "counting_expression": "(http.request.uri.path eq \"/api/_dokkebi/log\")"
+        },
+        "description": "Dokkebi /api/_dokkebi/log 레이트리밋 — IP 당 600 요청 / 60초, 제한 초과 시 300초 동안 429. (프레임워크의 isolate 단위 제한을 엣지에서 보완)"
+      },
+      {
+        "ref": "dokkebi-ratelimit-login",
+        "enabled": true,
+        "action": "block",
+        "action_parameters": {
+          "response": {
+            "status_code": 429,
+            "content_type": "application/json",
+            "content": "{\"ok\":false,\"error\":\"rate_limited\",\"code\":\"EDGE_RATE_LIMIT\"}"
+          }
+        },
+        "ratelimit": {
+          "characteristics": [
+            "ip.src"
+          ],
+          "period": 300,
+          "requests_per_period": 10,
+          "mitigation_timeout": 600,
+          "counting_expression": "(http.request.uri.path eq \"/api/auth/login\") and http.request.method eq \"POST\""
+        },
+        "description": "Dokkebi /api/auth/login 레이트리밋 — IP 당 10 요청 / 300초, 제한 초과 시 600초 동안 429. (프레임워크의 isolate 단위 제한을 엣지에서 보완)"
+      }
+    ]
+  },
+  "logpush": {
+    "name": "dokkebi-waf-http",
+    "logpull_options": {
+      "dataset": "http_requests",
+      "fields": [
+        "ClientIP",
+        "ClientRequestHTTPHost",
+        "ClientRequestPath",
+        "ClientRequestMethod",
+        "EdgeResponseStatus",
+        "EdgeTimestamp",
+        "RayID",
+        "UserAgent"
+      ],
+      "frequency": "high",
+      "max_upload_bytes": 5000000,
+      "max_upload_records": 1000,
+      "max_upload_interval_seconds": 30
+    },
+    "destination_configs": [
+      {
+        "type": "r2_bucket",
+        "r2_bucket": {
+          "name": "dokkebi-waf-logs",
+          "path": "http",
+          "format": "ndjson"
+        }
+      }
+    ],
+    "_dokkebi": {
+      "watchedPaths": [
+        "/api/_dokkebi/db",
+        "/api/_dokkebi/log",
+        "/api/_dokkebi/handshake",
+        "/api/auth/login"
+      ],
+      "note": "Logpush 는 유료 플랜(Pro 이상) 필요 — 없으면 Workers Logs / 보안 이벤트에서 대체 확인."
+    }
+  },
+  "alerts": [
+    {
+      "id": "dokkebi-403-spike",
+      "name": "Dokkebi 내부 API 403 급증 (정책 거부 폭주)",
+      "severity": "high",
+      "description": "Tenant Policy / Authorization Policy 가 집중적으로 거부했다는 뜻. 정상 사용자의 권한 설정 오류일 수도, 무차별 대입일 수도 있다.",
+      "signal": {
+        "type": "logpush",
+        "dataset": "http_requests",
+        "filter": "EdgeResponseStatus eq 403 and ClientRequestPath in {\"/api/_dokkebi/db\" \"/api/_dokkebi/log\" \"/api/auth/login\"}",
+        "groupBy": [
+          "ClientIP"
+        ],
+        "threshold": {
+          "windowSeconds": 300,
+          "count": 60
+        },
+        "meaning": "5분 동안 내부 API 경로에서 403 이 60건 이상"
+      },
+      "logpush": {
+        "fields": [
+          "ClientIP",
+          "ClientRequestPath",
+          "ClientRequestMethod",
+          "EdgeResponseStatus",
+          "RayID",
+          "UserAgent"
+        ],
+        "frequency": "high"
+      },
+      "analytics": {
+        "dataset": "httpRequestsAdaptiveGroups",
+        "query": "# Workers Analytics (GraphQL) — 내부 API 403/429 및 요청량 집계\n# POST https://api.cloudflare.com/client/v4/graphql  (Authorization: Bearer <CF_API_TOKEN>)\nquery DokkebiEdgeAnomalies($zoneTag: String!, $since: Time!, $until: Time!) {\n  viewer {\n    zones(filter: { zoneTag: $zoneTag }) {\n      httpRequestsAdaptiveGroups(\n        limit: 100\n        filter: {\n          datetime_geq: $since, datetime_leq: $until,\n          edgeResponseStatus_in: [403], clientRequestPath_in: [\"/api/_dokkebi/db\", \"/api/_dokkebi/log\", \"/api/_dokkebi/handshake\"]\n        }\n        orderBy: [count_DESC]\n      ) {\n        count\n        dimensions { clientIP clientRequestPath edgeResponseStatus }\n      }\n    }\n  }\n}",
+        "note": "필드명/데이터셋은 플랜에 따라 다를 수 있음 — Cloudflare GraphQL 스키마에서 확인."
+      },
+      "notify": {
+        "channels": [
+          "slack",
+          "email",
+          "pagerduty"
+        ],
+        "worker": "dokkebi-anomaly-alert (R2 Logpush 집계 → 웹훅)",
+        "snippet": "// Cloudflare Worker — Dokkebi 엣지 이상징후 알림 (R2 Logpush 집계 → 웹훅)\n// wrangler.toml:\n//   name = \"dokkebi-anomaly-alert\"\n//   main = \"dokkebi-anomaly-alert.mjs\"\n//   compatibility_date = \"2025-01-01\"\n//   [triggers]\n//   crons = [\"*/5 * * * *\"]\n//   [[r2_buckets]]\n//   binding = \"WAF_LOGS\"\n//   bucket_name = \"dokkebi-waf-logs\"\n//   [vars]\n//   ALERT_WEBHOOK_URL = \"https://hooks.example.com/services/REPLACE_ME\"\nexport default {\n  async scheduled(controller, env, ctx) {\n    const stats = await collect(env, 300); // 최근 5분\n    const findings = [];\n    if (stats.status403 >= 60) findings.push(`403 spike: ${stats.status403}`);\n    if (stats.status429 >= 200) findings.push(`429 spike: ${stats.status429}`);\n    if (stats.dbRequests >= 5000) findings.push(`D1 proxy volume: ${stats.dbRequests}`);\n    if (findings.length === 0) return;\n    await fetch(env.ALERT_WEBHOOK_URL, {\n      method: 'POST',\n      headers: { 'content-type': 'application/json' },\n      body: JSON.stringify({ text: '[dokkebi] edge anomaly\\n' + findings.join('\\n') }),\n    });\n  },\n};\n\nasync function collect(env, windowSeconds) {\n  const stats = { status403: 0, status429: 0, dbRequests: 0 };\n  const cutoff = Date.now() - windowSeconds * 1000;\n  const list = await env.WAF_LOGS.list({ prefix: 'http' });\n  for (const obj of list.objects) {\n    if (obj.uploaded && obj.uploaded.getTime() < cutoff) continue;\n    const body = await env.WAF_LOGS.get(obj.key);\n    if (!body) continue;\n    for (const line of body.text().split('\\n')) {\n      if (!line.trim()) continue;\n      let rec;\n      try { rec = JSON.parse(line); } catch { continue; }\n      const status = Number(rec.EdgeResponseStatus || 0);\n      const path = String(rec.ClientRequestPath || '');\n      if (status === 403) stats.status403++;\n      if (status === 429) stats.status429++;\n      if (path === '/api/_dokkebi/db') stats.dbRequests++;\n    }\n  }\n  return stats;\n}"
+      },
+      "references": [
+        "dokkebi-block-unknown-origin",
+        "dokkebi-ratelimit-db",
+        "dokkebi-ratelimit-login"
+      ]
+    },
+    {
+      "id": "dokkebi-429-spike",
+      "name": "Dokkebi 429 급증 (엣지 레이트리밋 적중)",
+      "severity": "medium",
+      "description": "엣지 레이트리밋이 연속으로 동작했다는 신호. 한 IP만 터졌다면 NAT/공용 IP 오탐일 수 있고, 여러 IP에서 동시에 터지면 분산 공격이거나 사용량 폭주다.",
+      "signal": {
+        "type": "logpush",
+        "dataset": "http_requests",
+        "filter": "EdgeResponseStatus eq 429",
+        "groupBy": [
+          "ClientIP"
+        ],
+        "threshold": {
+          "windowSeconds": 300,
+          "count": 200
+        },
+        "meaning": "5분 동안 429 가 200건 이상"
+      },
+      "logpush": {
+        "fields": [
+          "ClientIP",
+          "ClientRequestPath",
+          "EdgeResponseStatus",
+          "RayID"
+        ],
+        "frequency": "high"
+      },
+      "analytics": {
+        "dataset": "httpRequestsAdaptiveGroups",
+        "query": "# Workers Analytics (GraphQL) — 내부 API 403/429 및 요청량 집계\n# POST https://api.cloudflare.com/client/v4/graphql  (Authorization: Bearer <CF_API_TOKEN>)\nquery DokkebiEdgeAnomalies($zoneTag: String!, $since: Time!, $until: Time!) {\n  viewer {\n    zones(filter: { zoneTag: $zoneTag }) {\n      httpRequestsAdaptiveGroups(\n        limit: 100\n        filter: {\n          datetime_geq: $since, datetime_leq: $until,\n          edgeResponseStatus_in: [429], clientRequestPath_in: [\"/api/_dokkebi/db\", \"/api/_dokkebi/log\", \"/api/_dokkebi/handshake\"]\n        }\n        orderBy: [count_DESC]\n      ) {\n        count\n        dimensions { clientIP clientRequestPath edgeResponseStatus }\n      }\n    }\n  }\n}",
+        "note": "NAT/공용 IP 한 곳만 터지면 오탐 가능 — ClientIP 분포를 함께 본다."
+      },
+      "notify": {
+        "channels": [
+          "slack",
+          "email"
+        ],
+        "worker": "dokkebi-anomaly-alert",
+        "snippet": "// Cloudflare Worker — Dokkebi 엣지 이상징후 알림 (R2 Logpush 집계 → 웹훅)\n// wrangler.toml:\n//   name = \"dokkebi-anomaly-alert\"\n//   main = \"dokkebi-anomaly-alert.mjs\"\n//   compatibility_date = \"2025-01-01\"\n//   [triggers]\n//   crons = [\"*/5 * * * *\"]\n//   [[r2_buckets]]\n//   binding = \"WAF_LOGS\"\n//   bucket_name = \"dokkebi-waf-logs\"\n//   [vars]\n//   ALERT_WEBHOOK_URL = \"https://hooks.example.com/services/REPLACE_ME\"\nexport default {\n  async scheduled(controller, env, ctx) {\n    const stats = await collect(env, 300); // 최근 5분\n    const findings = [];\n    if (stats.status403 >= 60) findings.push(`403 spike: ${stats.status403}`);\n    if (stats.status429 >= 200) findings.push(`429 spike: ${stats.status429}`);\n    if (stats.dbRequests >= 5000) findings.push(`D1 proxy volume: ${stats.dbRequests}`);\n    if (findings.length === 0) return;\n    await fetch(env.ALERT_WEBHOOK_URL, {\n      method: 'POST',\n      headers: { 'content-type': 'application/json' },\n      body: JSON.stringify({ text: '[dokkebi] edge anomaly\\n' + findings.join('\\n') }),\n    });\n  },\n};\n\nasync function collect(env, windowSeconds) {\n  const stats = { status403: 0, status429: 0, dbRequests: 0 };\n  const cutoff = Date.now() - windowSeconds * 1000;\n  const list = await env.WAF_LOGS.list({ prefix: 'http' });\n  for (const obj of list.objects) {\n    if (obj.uploaded && obj.uploaded.getTime() < cutoff) continue;\n    const body = await env.WAF_LOGS.get(obj.key);\n    if (!body) continue;\n    for (const line of body.text().split('\\n')) {\n      if (!line.trim()) continue;\n      let rec;\n      try { rec = JSON.parse(line); } catch { continue; }\n      const status = Number(rec.EdgeResponseStatus || 0);\n      const path = String(rec.ClientRequestPath || '');\n      if (status === 403) stats.status403++;\n      if (status === 429) stats.status429++;\n      if (path === '/api/_dokkebi/db') stats.dbRequests++;\n    }\n  }\n  return stats;\n}"
+      },
+      "references": [
+        "dokkebi-ratelimit-handshake",
+        "dokkebi-ratelimit-db",
+        "dokkebi-ratelimit-log",
+        "dokkebi-ratelimit-login"
+      ]
+    },
+    {
+      "id": "dokkebi-d1-volume",
+      "name": "D1 쿼리 볼륨 이상 (프록시 요청 급증)",
+      "severity": "medium",
+      "description": "D1 프록시(/api/_dokkebi/db)로 들어온 요청이 평소보다 급증. 프레임워크는 세션 단위 예산이 있어 DB 쿼리 수가 제한되지만, 총량 급증 자체는 엣지에서 봐야 한다.",
+      "signal": {
+        "type": "logpush",
+        "dataset": "http_requests",
+        "filter": "ClientRequestPath eq \"/api/_dokkebi/db\" and ClientRequestMethod eq \"POST\"",
+        "groupBy": [
+          "ClientIP"
+        ],
+        "threshold": {
+          "windowSeconds": 300,
+          "count": 5000
+        },
+        "meaning": "5분 동안 DB 프록시 요청 5000건 이상",
+        "secondary": "Cloudflare 대시보드 D1 Analytics 의 Queries Per Minute 를 함께 확인 (엣지 요청 수 ≠ 실제 쿼리 수)"
+      },
+      "logpush": {
+        "fields": [
+          "ClientIP",
+          "ClientRequestPath",
+          "ClientRequestMethod",
+          "EdgeResponseStatus",
+          "RayID"
+        ],
+        "frequency": "high"
+      },
+      "analytics": {
+        "dataset": "d1AnalyticsAdaptiveGroups",
+        "query": "# Workers Analytics (GraphQL) — D1 rows read/written 급증 확인\n# POST https://api.cloudflare.com/client/v4/graphql  (Authorization: Bearer <CF_API_TOKEN>)\nquery DokkebiD1Volume($accountTag: String!, $since: Time!, $until: Time!) {\n  viewer {\n    accounts(filter: { accountTag: $accountTag }) {\n      d1AnalyticsAdaptiveGroups(\n        limit: 100\n        filter: { date_geq: $since, date_leq: $until }\n        orderBy: [sum_rowsRead_DESC]\n      ) {\n        sum { rowsRead rowsWritten }\n        dimensions { databaseId }\n      }\n    }\n  }\n}",
+        "note": "엣지 프록시 요청 수(Logpush)와 실제 D1 rows read/written(GraphQL)은 다르다 — 둘을 같이 본다."
+      },
+      "notify": {
+        "channels": [
+          "slack",
+          "email"
+        ],
+        "worker": "dokkebi-anomaly-alert",
+        "snippet": "// Cloudflare Worker — Dokkebi 엣지 이상징후 알림 (R2 Logpush 집계 → 웹훅)\n// wrangler.toml:\n//   name = \"dokkebi-anomaly-alert\"\n//   main = \"dokkebi-anomaly-alert.mjs\"\n//   compatibility_date = \"2025-01-01\"\n//   [triggers]\n//   crons = [\"*/5 * * * *\"]\n//   [[r2_buckets]]\n//   binding = \"WAF_LOGS\"\n//   bucket_name = \"dokkebi-waf-logs\"\n//   [vars]\n//   ALERT_WEBHOOK_URL = \"https://hooks.example.com/services/REPLACE_ME\"\nexport default {\n  async scheduled(controller, env, ctx) {\n    const stats = await collect(env, 300); // 최근 5분\n    const findings = [];\n    if (stats.status403 >= 60) findings.push(`403 spike: ${stats.status403}`);\n    if (stats.status429 >= 200) findings.push(`429 spike: ${stats.status429}`);\n    if (stats.dbRequests >= 5000) findings.push(`D1 proxy volume: ${stats.dbRequests}`);\n    if (findings.length === 0) return;\n    await fetch(env.ALERT_WEBHOOK_URL, {\n      method: 'POST',\n      headers: { 'content-type': 'application/json' },\n      body: JSON.stringify({ text: '[dokkebi] edge anomaly\\n' + findings.join('\\n') }),\n    });\n  },\n};\n\nasync function collect(env, windowSeconds) {\n  const stats = { status403: 0, status429: 0, dbRequests: 0 };\n  const cutoff = Date.now() - windowSeconds * 1000;\n  const list = await env.WAF_LOGS.list({ prefix: 'http' });\n  for (const obj of list.objects) {\n    if (obj.uploaded && obj.uploaded.getTime() < cutoff) continue;\n    const body = await env.WAF_LOGS.get(obj.key);\n    if (!body) continue;\n    for (const line of body.text().split('\\n')) {\n      if (!line.trim()) continue;\n      let rec;\n      try { rec = JSON.parse(line); } catch { continue; }\n      const status = Number(rec.EdgeResponseStatus || 0);\n      const path = String(rec.ClientRequestPath || '');\n      if (status === 403) stats.status403++;\n      if (status === 429) stats.status429++;\n      if (path === '/api/_dokkebi/db') stats.dbRequests++;\n    }\n  }\n  return stats;\n}"
+      },
+      "references": [
+        "dokkebi-ratelimit-db"
+      ]
+    }
+  ]
+}

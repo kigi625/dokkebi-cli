@@ -112,15 +112,10 @@ const _RESERVED_AS_ALIAS = new Set([
  * @returns {Array<{name: string, alias: string|null, offset: number, keyword: string}>}
  */
 export function extractTableRefs(normalized) {
-    const refs = extractTableRefsRobust(normalized);
-    // 동일 (name, alias, keyword) 중복 제거 — 단일 테이블 쿼리가 다중으로 오판되지 않도록.
-    const seen = new Set();
-    return refs.filter((r) => {
-        const k = String(r.name).toLowerCase() + '|' + String(r.alias || '').toLowerCase() + '|' + r.keyword;
-        if (seen.has(k)) return false;
-        seen.add(k);
-        return true;
-    });
+    // 모든 참조를 그대로 유지한다. CTE/서브쿼리 스코프는 이후 offset 범위로 구분하므로,
+    // (name, alias, keyword) 로 중복 제거하면 CTE 본문과 같은 이름의 바깥 문 참조가
+    // 사라져 바깥 문의 테넌트 검증이 통째로 생략된다.
+    return extractTableRefsRobust(normalized);
 }
 
 /**

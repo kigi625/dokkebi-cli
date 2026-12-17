@@ -1,4 +1,4 @@
-// @dokkebi-version: 13
+// @dokkebi-version: 14
 // worker/api/_dokkebi/db.ts
 // Cloudflare Pages Function — DB 프록시 (D1 세션 + AES-256-GCM 양방향 암호화 + Nonce 재전송 방어)
 //
@@ -498,11 +498,13 @@ async function _runActiveDefenseAnalysis(db: D1Database, now: number) {
   }
 
   // 2) IP 실패 누적 — 보안 이벤트 10분 5건 이상 → 30분 차단.
+  //    감사/학습/정상 이벤트(db_audit, query_learned, login_ok 등)는 제외하고
+  //    실제 실패 유형만 양수 허용목록으로 집계한다.
   try {
     const r = await db.prepare(
       `SELECT ip, COUNT(*) as cnt FROM "_dokkebi_security"
          WHERE ts >= datetime('now','-10 minutes') AND ip <> ''
-           AND type NOT IN ('query_fallback','adl_block','adl_detect','authz_denied')
+           AND type IN ('hmac_fail','replay_attempt','session_invalid','sql_inject','sql_blocked','raw_sql_blocked','query_not_registered','tenant_policy_violation','tenant_reject','login_fail','login_rate_limited','attest_failed','capability_denied','mutation_budget','panel_ip_block','rate_limit')
          GROUP BY ip HAVING cnt >= 5 ORDER BY cnt DESC LIMIT 50`
     ).all<{ ip: string; cnt: number }>();
     const stmts: D1PreparedStatement[] = [];
@@ -1735,15 +1737,10 @@ function _pe_detectOp(upper: string): string | null {
 }
 const _PE_RESERVED = new Set(['WHERE','SET','VALUES','ON','GROUP','ORDER','LIMIT','HAVING','UNION','INNER','LEFT','RIGHT','FULL','CROSS','OUTER','NATURAL','AS','USING','AND','OR','RETURNING','INTERSECT','EXCEPT','FROM','JOIN','INTO','UPDATE','SELECT','INSERT','DELETE']);
 function _pe_extractTableRefs(normalized: string): any[] {
-  const refs = extractTableRefs(normalized);
-  // 동일 (name, alias, keyword) 중복 제거 — 단일 테이블 쿼리가 다중으로 오판되지 않도록.
-  const seen = new Set<string>();
-  return refs.filter((r) => {
-    const k = String(r.name).toLowerCase() + '|' + String(r.alias || '').toLowerCase() + '|' + r.keyword;
-    if (seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  });
+  // 모든 참조를 그대로 유지한다. CTE/서브쿼리 스코프는 이후 offset 범위로 구분하므로,
+  // (name, alias, keyword) 로 중복 제거하면 CTE 본문과 같은 이름의 바깥 문 참조가
+  // 사라져 바깥 문의 테넌트 검증이 통째로 생략된다.
+  return extractTableRefs(normalized);
 }
 // 괄호 밖(depth 0)의 WHERE 와 tail 키워드 위치를 찾는다. raw SQL 에도 사용 가능.
 function _pe_scanOuterWhere(sql: string): { whereEnd: number; tailStart: number } {

@@ -19,6 +19,7 @@ const MANAGED = [
     ['worker/api/_dokkebi/db.ts', 'src/templates/worker/db.ts.tpl'],
     ['worker/api/_dokkebi/handshake.ts', 'src/templates/worker/handshake.ts.tpl'],
     ['worker/api/_dokkebi/log.ts', 'src/templates/worker/log.ts.tpl'],
+    ['worker/api/_middleware.ts', 'src/templates/worker/middleware.ts.tpl'],
     ['worker/api/_dokkebi/_panel.ts', 'src/templates/worker/admin.ts.tpl'],
     ['worker/api/_dokkebi/_panel/[[path]].ts', 'src/templates/worker/admin-api.ts.tpl'],
 ];

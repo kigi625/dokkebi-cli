@@ -56,7 +56,7 @@ const POLICY = normalizePolicyConfig(
 
 async function loadWorkerInternals() {
     const source = workerDb('d1', ALLOWLIST, null, POLICY, AUTHZ, null, null, null, null, null, null, { origins: ['https://app.example.com'] })
-        + '\nexport { validateSqlAllowlist, findInternalTableRef, _az_checkSql, verifyTenantPolicy, injectTenantPolicy, _pe_detectOp, _isReadOnlySelectSql, _az_resolveJwtSecret, _az_verifyJwtHs256, _jwtClaimIdentity, _corsHeadersFor, _dbIpRateLimited, _loginRateCheck, _loginRateFail, _loginRateReset, _cap_verifyToken, _readJsonBodyCapped };\n';
+        + '\nexport { validateSqlAllowlist, findInternalTableRef, _az_checkSql, verifyTenantPolicy, injectTenantPolicy, _pe_detectOp, _pe_extractTableRefs, _isReadOnlySelectSql, _az_resolveJwtSecret, _az_verifyJwtHs256, _jwtClaimIdentity, _corsHeadersFor, _dbIpRateLimited, _loginRateCheck, _loginRateFail, _loginRateReset, _cap_verifyToken, _readJsonBodyCapped };\n';
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dokkebi-worker-sec-'));
     const tsPath = path.join(dir, 'worker.ts');
     await fs.writeFile(tsPath, source, 'utf-8');
@@ -430,6 +430,60 @@ test('워커 템플릿: 중첩 서브쿼리도 자체 테넌트 필터를 요구
         ['SELECT * FROM (SELECT * FROM posts WHERE posts.user_id = ?) p', ['u1']],
     ]) {
         assert.equal(worker.verifyTenantPolicy(sql, params, ctx, p).ok, true, sql);
+    }
+});
+
+test('워커 템플릿: CTE 본문과 같은 테이블을 참조하는 바깥 문도 검증한다 (dedupe 우회 회귀)', () => {
+    const p = {
+        enabled: true, mode: 'verify', strict: true, claim: 'user_id',
+        tables: {
+            posts: { tenantColumn: 'user_id', mode: 'enforce' },
+            users: { tenantColumn: 'user_id', mode: 'enforce' },
+        },
+    };
+    const ctx = { user_id: 'u1' };
+
+    // 참조는 이름/별칭/키워드가 같아도 모두 남아야 한다 (CTE 스코프는 offset 으로 구분).
+    assert.equal(worker._pe_extractTableRefs('SELECT * FROM posts WHERE user_id = ?').length, 1);
+    assert.equal(
+        worker._pe_extractTableRefs('WITH x AS (SELECT 1 FROM posts WHERE user_id = ?) SELECT * FROM posts').length,
+        2,
+    );
+    assert.equal(
+        worker._pe_extractTableRefs('SELECT * FROM posts, users WHERE posts.user_id = ? AND users.user_id = ?').length,
+        2,
+    );
+
+    for (const [sql, params] of [
+        ['WITH x AS (SELECT 1 FROM posts WHERE user_id = ?) SELECT * FROM posts', ['u1']],
+        ['WITH x AS (SELECT 1 FROM posts WHERE user_id = ?) DELETE FROM posts', ['u1']],
+    ]) {
+        const r = worker.verifyTenantPolicy(sql, params, ctx, p);
+        assert.equal(r.ok, false, sql);
+        assert.ok(r.code === 'NO_WHERE' || r.code === 'NO_TENANT_FILTER', sql + ' → ' + r.code);
+    }
+
+    for (const [sql, params] of [
+        ['WITH x AS (SELECT 1 FROM posts WHERE user_id = ?) SELECT * FROM posts WHERE user_id = ?', ['u1', 'u1']],
+        ['WITH u AS (SELECT id FROM users WHERE user_id = ?) SELECT * FROM posts JOIN u ON u.id = posts.id WHERE posts.user_id = ?', ['u1', 'u1']],
+    ]) {
+        assert.equal(worker.verifyTenantPolicy(sql, params, ctx, p).ok, true, sql);
+    }
+
+    // inject 모드는 원본을 그대로 통과시키지 않는다 (주입 또는 거부).
+    const pi = {
+        enabled: true, mode: 'inject', strict: true, claim: 'user_id',
+        tables: { posts: { tenantColumn: 'user_id', mode: 'inject' } },
+    };
+    for (const [sql, params] of [
+        ['WITH x AS (SELECT 1 FROM posts WHERE user_id = ?) SELECT * FROM posts', ['u1']],
+        ['WITH x AS (SELECT 1 FROM posts WHERE user_id = ?) DELETE FROM posts', ['u1']],
+    ]) {
+        const r = worker.injectTenantPolicy(sql, params, ctx, pi, { strict: true });
+        assert.notEqual(r.ok && r.injected === false, true, sql);
+        if (r.ok) {
+            assert.equal(worker.verifyTenantPolicy(r.sql, r.params, ctx, pi, { strict: true }).ok, true, sql);
+        }
     }
 });
 

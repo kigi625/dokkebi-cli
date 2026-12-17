@@ -24,6 +24,7 @@
     "errMigrate": "[dokkebi] ❌ migration failed:",
     "errLang": "[dokkebi] lang failed:",
     "errSecurity": "[dokkebi] security failed:",
+    "errDoctor": "[dokkebi] doctor failed:",
     "cmd": {
       "create": "Create a new dokkebi project with interactive CLI (Nuxt-style)",
       "build": "Build backend with QuickJS WASM and integrate with the frontend",
@@ -34,7 +35,8 @@
       "update": "Apply latest dokkebi version update to existing project (worker files + system tables)",
       "policyScaffold": "Auto-generate Tenant/Authorization Policy from static analysis of models + controllers (inserts into dokkebi.config.js)",
       "lang": "Change the CLI language (12 languages: Korean, English, Japanese, etc.)",
-      "security": "Summarize security opt-in flags from dokkebi.config.js (no build)"
+      "security": "Summarize security opt-in flags from dokkebi.config.js (no build)",
+      "doctor": "Diagnose stale managed workers, missing secrets, config drift and preview origins (read-only)"
     },
     "opt": {
       "frontend": "Frontend framework (react | vue)",
@@ -65,7 +67,9 @@
       "dryRun": "Preview changes without applying them",
       "force": "Apply immediately without confirmation",
       "skipCliUpdate": "Skip CLI (npm) self-update; update project files only",
-      "dryRunPolicy": "Preview only without modifying files"
+      "dryRunPolicy": "Preview only without modifying files",
+      "doctorJson": "Output machine-readable JSON (always exits 0 unless --strict)",
+      "doctorStrict": "Exit non-zero on blocking problems even with --json"
     }
   },
   "help": {
@@ -83,6 +87,7 @@
       "deploy": "dokkebi deploy [src]     Auto-deploy to Cloudflare Pages (serverless)",
       "migrate": "dokkebi migrate [src]    Run DB migrations (backend/db/migrations/)",
       "update": "dokkebi update [src]     Apply latest version to existing project",
+      "doctor": "dokkebi doctor [src]     Diagnose stale workers / secrets / config drift",
       "policy": "dokkebi policy:scaffold  Auto-generate Tenant/Authz Policy",
       "security": "dokkebi security [src]   Summarize security opt-in (dokkebi.config.js)",
       "lang": "dokkebi lang [code]      Change CLI language (ko/en/ja/zh/de/es/fr/it/ru/vi/th/pt)",
@@ -93,6 +98,7 @@
       "exServe": "dokkebi serve                # Server mode (port: 5174, production)",
       "exDeploy": "dokkebi deploy               # Deploy to Cloudflare Pages",
       "exUpdate": "dokkebi update               # Apply latest version",
+      "exDoctor": "dokkebi doctor               # Diagnose project health (read-only)",
       "exSecurity": "dokkebi security             # Summarize security settings",
       "exSecurityStatus": "dokkebi security --status     # Text-only (CI)",
       "exDryRun": "dokkebi update --dry-run     # Preview changes only",
@@ -668,6 +674,63 @@
       "policyModePattern": "No policy.mode pattern",
       "authorizationModePattern": "No authorization.mode pattern",
       "bundleEncryptPattern": "No bundleEncrypt: pattern match."
+    }
+  },
+  "doctor": {
+    "header": "🩺 doctor",
+    "noConfig": "dokkebi.config.js not found — run this inside a dokkebi project.",
+    "noManagedFiles": "no managed worker file found (server mode project?)",
+    "noRequiredSecret": "no required secret for the current config",
+    "noBuildOutput": "no build output (dist/ or functions/) found",
+    "statusPass": "PASS",
+    "statusWarn": "WARN",
+    "statusFail": "FAIL",
+    "statusSkip": "SKIP",
+    "summary": "Summary: {errors} error(s), {warnings} warning(s), {infos} info",
+    "blocking": "Blocking problems found — fix them before deploying (exit code 1).",
+    "ok": "No blocking problems found.",
+    "secretPresent": "set",
+    "secretMissing": "not set",
+    "gitNotRepo": "Not a git repository — uncommitted-change check skipped.",
+    "previewSnippet": "snippet:",
+    "staleWorkerItem": "{file} — installed v{installed} → current v{current}",
+    "staleWorkerFix": "dok update && dok build",
+    "missingSecretItem": "{name} — {reason}",
+    "missingSecretFix": "set {name} in .env (or as a Cloudflare Pages Secret)",
+    "driftItem": "{key} = {current} → recommended {recommended}",
+    "uncommittedItem": "{path} ({status}) — not committed",
+    "uncommittedFix": "commit or revert the change, then run dok build",
+    "previewItem": "{pattern} is not covered by security.cors.allowedOrigins",
+    "previewFix": "add the preview deployment origin to security.cors.allowedOrigins",
+    "buildItem": "{artifact} is older than {source}",
+    "buildFix": "run dok build to refresh the build output",
+    "summaryStale": "{count} stale managed worker file(s)",
+    "summaryStaleOk": "all {count} managed worker file(s) are up to date",
+    "summarySecretMissing": "{count} required secret(s) missing",
+    "summarySecretOk": "all {count} required secret(s) are set",
+    "summaryUncommitted": "{count} uncommitted worker/config change(s)",
+    "summaryDrift": "{count} setting(s) weaker than the production recommendation",
+    "summaryDriftOk": "security settings match the production recommendation",
+    "summaryPreviewOk": "preview deployment origins are covered by security.cors.allowedOrigins",
+    "summaryPreviewWarn": "{pattern} is not covered by security.cors.allowedOrigins",
+    "summaryStaleBuild": "{count} build artifact(s) are older than the sources",
+    "summaryBuildOk": "build output is up to date",
+    "reason": {
+      "jwt": "authorization / auth.login is enabled (JWT signing & verification)",
+      "capability": "security.capabilities.enabled = true (Signed Unlock Token signing key)",
+      "panel": "the ops panel is exposed (without it the panel stays disabled with 503)"
+    },
+    "fix": {
+      "jwt": "set JWT_SECRET (32+ bytes) in .env or as a Cloudflare Pages Secret",
+      "capability": "set DOKKEBI_CAPABILITY_SECRET (32+ bytes) in .env or as a Cloudflare Pages Secret",
+      "adminPassword": "set DOKKEBI_ADMIN_PASSWORD (20+ chars) in .env or as a Cloudflare Pages Secret"
+    },
+    "checkNames": {
+      "staleWorker": "Managed worker files",
+      "missingSecret": "Required secrets",
+      "configDrift": "Security config drift",
+      "previewOrigin": "Preview deployment origins",
+      "buildFreshness": "Build freshness"
     }
   }
 }

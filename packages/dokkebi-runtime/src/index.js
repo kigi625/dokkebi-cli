@@ -23,11 +23,6 @@
 import { createDb } from 'dokkebi-dsl';
 
 // ─────────────────────────────────────────────────────────────
-// 에러 테이블 직접 SQL 실행용 (initRuntime에서 설정)
-// ─────────────────────────────────────────────────────────────
-let _rawExec = null;
-
-// ─────────────────────────────────────────────────────────────
 // 전역 Host 연결 (QuickJS에서 globalThis.__dokkebi_host__ 로 주입됨)
 // ─────────────────────────────────────────────────────────────
 
@@ -809,26 +804,9 @@ export function initRuntime({ dbHandle, dbType, shardConfig }) {
         },
     };
 
-    _rawExec = runtimeContext._execSql;
     _db = createDb(runtimeContext);
     if (_blockRaw && _db) _db._rawBlocked = true;
     _initialized = true;
-
-    // _dokkebi_errors 에러 테이블 자동 생성 (실패해도 무시)
-    _rawExec(
-        `CREATE TABLE IF NOT EXISTS "_dokkebi_errors" (
-            "id"      TEXT NOT NULL PRIMARY KEY,
-            "ts"      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            "source"  TEXT NOT NULL DEFAULT 'wasm',
-            "level"   TEXT NOT NULL DEFAULT 'error',
-            "message" TEXT NOT NULL,
-            "stack"   TEXT,
-            "path"    TEXT,
-            "method"  TEXT,
-            "context" TEXT
-        )`,
-        []
-    ).catch(() => {});
 
     return true;
 }
@@ -896,20 +874,6 @@ export async function handleRequest(request) {
         }
     } catch (e) {
         console.error('[dokkebi:runtime] 처리 오류:', e);
-
-        // _dokkebi_errors 테이블에 자동 저장 (실패해도 앱 동작에 영향 없음)
-        if (_rawExec) {
-            try {
-                const errId = Math.random().toString(36).slice(2) + Date.now().toString(36);
-                const errTs = new Date().toISOString().replace('T', ' ').slice(0, 19);
-                const msg   = (e && e.message ? e.message : String(e)).slice(0, 1000);
-                const stack = (e && e.stack   ? e.stack   : '').slice(0, 2000);
-                _rawExec(
-                    `INSERT OR IGNORE INTO "_dokkebi_errors" ("id","ts","source","level","message","stack","path","method") VALUES (?,?,?,?,?,?,?,?)`,
-                    [errId, errTs, 'wasm', 'error', msg, stack, ctx.path, ctx.method]
-                ).catch(() => {});
-            } catch { /* 에러 로깅 실패 무시 */ }
-        }
 
         finalRes = finalizeResponse(ctx.serverError('서버 내부 오류가 발생했습니다.'), ctx);
     }

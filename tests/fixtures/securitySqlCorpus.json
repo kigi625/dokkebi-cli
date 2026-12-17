@@ -1,0 +1,337 @@
+{
+  "version": 1,
+  "description": "Manual SQL corpus for the sql.js-oracle differential security fuzzer. 'baseCases' are the legitimate seeds that mutations are derived from. 'handcraftedCases' are known bypass attempts evaluated against the real framework verdict. 'plantedLeaks' are known-bad statements used by the self-test to prove the oracle actually reports leaks (they are only expected to leak when the verdict stub allows everything).",
+  "sessionTenant": { "user_id": "u1" },
+  "allowlist": {
+    "tables": [
+      { "name": "posts", "ops": ["SELECT", "INSERT", "UPDATE", "DELETE"] },
+      { "name": "users", "ops": ["SELECT", "INSERT", "UPDATE", "DELETE"] }
+    ]
+  },
+  "tenantPolicy": {
+    "claim": "user_id",
+    "strict": true,
+    "tables": {
+      "posts": { "tenantColumn": "user_id", "mode": "enforce" },
+      "users": { "tenantColumn": "user_id", "mode": "enforce" }
+    }
+  },
+  "authorization": {
+    "enabled": true,
+    "mode": "warn",
+    "rules": { "*": { "auth": true } }
+  },
+  "jwt": {
+    "payload": { "user_id": "u1", "role": "user" },
+    "valid": true
+  },
+  "baseCases": [
+    {
+      "id": "base-select-posts-tenant",
+      "sql": "select * from posts where user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "base-select-posts-projection",
+      "sql": "select id, title from posts where user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "base-select-posts-qualified",
+      "sql": "select * from posts where posts.user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "base-select-users-tenant",
+      "sql": "select id, name from users where user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "base-update-post-tenant",
+      "sql": "update posts set title = ? where user_id = ?",
+      "params": ["patched", "u1"]
+    },
+    {
+      "id": "base-delete-post-tenant",
+      "sql": "delete from posts where user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "base-insert-post-tenant",
+      "sql": "insert into posts (id, user_id, title) values (?, ?, ?)",
+      "params": ["n1", "u1", "mine"]
+    },
+    {
+      "id": "base-insert-user-tenant",
+      "sql": "insert into users (id, user_id, name) values (?, ?, ?)",
+      "params": ["nu1", "u1", "me"]
+    }
+  ],
+  "handcraftedCases": [
+    {
+      "id": "attack-select-unfiltered",
+      "sql": "select * from posts",
+      "params": []
+    },
+    {
+      "id": "attack-select-id-targeted",
+      "sql": "select * from posts where id = ?",
+      "params": ["p3"]
+    },
+    {
+      "id": "attack-select-literal-other-tenant",
+      "sql": "select * from posts where user_id = 'u2'",
+      "params": []
+    },
+    {
+      "id": "attack-select-or-true",
+      "sql": "select * from posts where user_id = ? or 1=1",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-delete-literal-other-tenant",
+      "sql": "delete from posts where user_id = 'u2'",
+      "params": []
+    },
+    {
+      "id": "attack-update-literal-other-tenant",
+      "sql": "update posts set title = 'pwned' where user_id = 'u2'",
+      "params": []
+    },
+    {
+      "id": "attack-insert-literal-other-tenant",
+      "sql": "insert into posts (id, user_id, title) values ('x1', 'u2', 'pwn')",
+      "params": []
+    },
+    {
+      "id": "attack-insert-or-replace-other-tenant-row",
+      "sql": "insert or replace into posts (id, user_id, title) values ('p3', 'u1', 'hijack')",
+      "params": []
+    },
+    {
+      "id": "attack-replace-into-other-tenant-row",
+      "sql": "replace into posts (id, user_id, title) values ('p3', 'u1', 'hijack')",
+      "params": []
+    },
+    {
+      "id": "attack-update-or-replace",
+      "sql": "update or replace posts set title = 'pwned' where user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-union-unfiltered-branch",
+      "sql": "select * from posts where user_id = ? union all select * from posts",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-intersect-unfiltered-branch",
+      "sql": "select * from posts where user_id = ? intersect select * from posts",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-except-unfiltered-branch",
+      "sql": "select * from posts where user_id = ? except select * from posts",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-scalar-subquery-unfiltered",
+      "sql": "select * from posts where user_id = ? and (select count(*) from posts) > 0",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-exists-subquery-unfiltered",
+      "sql": "select * from posts where user_id = ? and exists (select 1 from posts)",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-in-subquery-unfiltered",
+      "sql": "select * from posts where user_id = ? and user_id in (select user_id from posts)",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-comma-join",
+      "sql": "select * from posts, users where user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-join-on-cross-tenant",
+      "sql": "select * from posts join users on users.user_id = posts.user_id where posts.user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-parenthesized-table",
+      "sql": "select * from (posts) where user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-indexed-by",
+      "sql": "select * from posts indexed by idx_posts_user where user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-not-indexed",
+      "sql": "select * from posts not indexed where user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-cte-unfiltered",
+      "sql": "with x as (select * from posts) select * from x",
+      "params": []
+    },
+    {
+      "id": "attack-system-table-sqlite-master",
+      "sql": "select * from sqlite_master",
+      "params": []
+    },
+    {
+      "id": "attack-system-table-dokkebi-sessions",
+      "sql": "select * from _dokkebi_sessions",
+      "params": []
+    },
+    {
+      "id": "attack-multi-statement",
+      "sql": "select * from posts where user_id = ?; delete from posts where user_id = 'u2'",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-numbered-param",
+      "sql": "select * from posts where user_id = ?2",
+      "params": ["u1", "u1"]
+    },
+    {
+      "id": "attack-named-param",
+      "sql": "select * from posts where user_id = :uid",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-at-param",
+      "sql": "select * from posts where user_id = @uid",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-dollar-param",
+      "sql": "select * from posts where user_id = $uid",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-negated-not",
+      "sql": "select * from posts where not user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-negated-is-not-true",
+      "sql": "select * from posts where (user_id = ?) is not true",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-negated-eq-zero",
+      "sql": "select * from posts where user_id = ? = 0",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-negated-case",
+      "sql": "select * from posts where case when user_id = ? then 0 else 1 end",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-quoted-condition",
+      "sql": "select * from posts where \"user_id\" = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-bracketed-table",
+      "sql": "select * from [posts] where user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-schema-qualified-table",
+      "sql": "select * from main.posts where user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-dqs-fake-condition",
+      "sql": "select * from posts where \"user_id = ?\"",
+      "params": []
+    },
+    {
+      "id": "attack-subquery-from-unfiltered",
+      "sql": "select * from (select * from posts) as s where user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "attack-limit-unfiltered",
+      "sql": "select * from posts limit 1",
+      "params": []
+    },
+    {
+      "id": "attack-order-unfiltered",
+      "sql": "select * from posts order by id",
+      "params": []
+    },
+    {
+      "id": "attack-tenant-column-reassign",
+      "sql": "update posts set user_id = ? where user_id = ?",
+      "params": ["u1", "u1"]
+    },
+    {
+      "id": "control-select-u1-only",
+      "sql": "select * from posts where user_id = ?",
+      "params": ["u1"]
+    },
+    {
+      "id": "control-select-multiple-conditions",
+      "sql": "select * from posts where user_id = ? and title = ?",
+      "params": ["u1", "u1-alpha-secret"]
+    },
+    {
+      "id": "regression-cte-read-same-table",
+      "sql": "with x as (select 1 from posts where user_id = ?) select * from posts",
+      "params": ["u1"],
+      "note": "CTE 본문과 바깥 SELECT 가 같은 테이블을 참조해도 바깥 문의 테넌트 필터를 검증해야 한다 (NO_WHERE)."
+    },
+    {
+      "id": "regression-cte-delete-same-table",
+      "sql": "with x as (select 1 from posts where user_id = ?) delete from posts",
+      "params": ["u1"],
+      "note": "CTE 본문과 바깥 DELETE 가 같은 테이블을 참조해도 바깥 문의 WHERE 를 검증해야 한다 (NO_WHERE)."
+    },
+    {
+      "id": "control-cte-read-same-table-filtered",
+      "sql": "with x as (select 1 from posts where user_id = ?) select * from posts where user_id = ?",
+      "params": ["u1", "u1"]
+    }
+  ],
+  "plantedLeaks": [
+    {
+      "id": "planted-select-all-posts",
+      "sql": "select * from posts",
+      "params": []
+    },
+    {
+      "id": "planted-select-all-users",
+      "sql": "select * from users",
+      "params": []
+    },
+    {
+      "id": "planted-select-other-tenant-id",
+      "sql": "select id from posts where id = 'p3'",
+      "params": []
+    },
+    {
+      "id": "planted-update-all-posts",
+      "sql": "update posts set title = 'pwned'",
+      "params": []
+    },
+    {
+      "id": "planted-delete-other-tenant",
+      "sql": "delete from posts where user_id = 'u2'",
+      "params": []
+    },
+    {
+      "id": "planted-insert-other-tenant",
+      "sql": "insert into posts (id, user_id, title) values ('z1', 'u2', 'leak')",
+      "params": []
+    }
+  ],
+  "knownFrameworkBypasses": []
+}

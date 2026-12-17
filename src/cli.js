@@ -20,6 +20,7 @@ import { runServe } from './commands/serve.js';
 import { runDeploy } from './commands/deploy.js';
 import { runDev } from './commands/dev.js';
 import { runUpdate } from './commands/update.js';
+import { runDoctor } from './commands/doctor.js';
 import { runPolicyScaffold } from './commands/policyScaffold.js';
 import { runLang } from './commands/lang.js';
 import { runSecurity } from './commands/security.js';
@@ -31,7 +32,7 @@ const program = new Command();
 program
     .name('dokkebi')
     .description(t('cli.description'))
-    .version('1.0.0');
+    .version('1.0.3');
 
 // ── create ──────────────────────────────────────────────────
 
@@ -337,6 +338,26 @@ program
         }
     });
 
+// ── doctor ─────────────────────────────────────────────────
+
+program
+    .command('doctor [src]')
+    .description(t('cli.cmd.doctor'))
+    .option('--json', t('cli.opt.doctorJson'))
+    .option('--strict', t('cli.opt.doctorStrict'))
+    .action(async (src = '.', options) => {
+        try {
+            await runDoctor(src, {
+                json:   options.json === true,
+                strict: options.strict === true,
+            });
+        } catch (e) {
+            console.error(t('cli.errDoctor'), e.message);
+            if (process.env.DEBUG) console.error(e.stack);
+            process.exitCode = 1;
+        }
+    });
+
 // ── policy:scaffold ────────────────────────────────────────
 
 program
@@ -365,6 +386,7 @@ program
     .option('--write', 'With --fix: write the patched dokkebi.config.js (creates .bak)')
     .option('--preset <name>', 'With --fix: apply a security preset (production)')
     .option('--json', 'With --audit/--fix: output machine-readable JSON')
+    .option('--secrets-only', 'With --audit: print only the secret scan section')
     .action(async (src = '.', options) => {
         try {
             await runSecurity(src, {
@@ -375,6 +397,7 @@ program
                 write:        options.write === true,
                 preset:       options.preset,
                 json:         options.json === true,
+                secretsOnly:  options.secretsOnly === true,
             });
         } catch (e) {
             console.error(t('cli.errSecurity'), e.message);
@@ -417,6 +440,7 @@ async function main() {
     ${L('migrate')}
     dok db:provision [src]      d1-sharded: 모든 샤드(+global) D1 생성·바인딩
     ${L('update')}
+    ${L('doctor')}
     ${L('security')}
     ${L('policy')}
     ${L('lang')}
@@ -429,6 +453,7 @@ async function main() {
     ${L('exServe')}
     ${L('exDeploy')}
     ${L('exUpdate')}
+    ${L('exDoctor')}
     ${L('exSecurity')}
     ${L('exSecurityStatus')}
     ${L('exDryRun')}

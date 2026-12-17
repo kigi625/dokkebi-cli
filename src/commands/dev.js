@@ -70,12 +70,14 @@ import {
 import { bundleBackendForWasm, buildQuickJSBundle } from '../core/buildWasm.js';
 import { runBuild }            from './build.js';
 import { generateBootstrapScript } from '../core/opaqueHandle.js';
+import { resolveQueryLearn } from '../core/queryLearn.js';
 import { loadWireRuntimeForLocalProxy, denormalizePayload, verifyAndStripPow } from '../core/payloadWireRuntime.js';
 import { loadPlugins, generatePluginBootstrapCode } from '../core/pluginLoader.js';
 import { loadDokkebiConfigMerged } from '../core/dokkebiConfigLoad.js';
 import { t } from '../i18n/index.js';
 import { resolveCorsConfig, corsHeadersFor } from '../core/cors.js';
 import { sanitizeLogText, sanitizeLogTag } from '../core/logSanitize.js';
+import { detectPrimaryOp, stripStringsAndComments } from '../core/policyEngine.js';
 
 // ─────────────────────────────────────────────────────────────
 // 개발 서버용 부트스트랩 캐시 (vite watch가 index.html 덮어쓸 때 재주입)
@@ -468,6 +470,45 @@ async function handleHandshake(req, res, _envSecrets = {}) {
 }
 
 // ─────────────────────────────────────────────────────────────
+// Query Registry 헬퍼 — worker/db.ts.tpl 정본 미러
+// ─────────────────────────────────────────────────────────────
+
+// IN 절 정규화: IN (?, ?, ...) → IN (?) — canonicalizeSql 과 동일 규칙
+// 출처: src/templates/worker/db.ts.tpl:1170-1172
+function _normalizeInClauses(s) {
+    return s.replace(/\bIN \(\?(?:, \?)*\)/g, 'IN (?)');
+}
+
+// _debugSql 이 레지스트리 SQL 의 IN-변형인지 검증.
+// IN 절 파라미터 수만 다르고 나머지 구조가 동일하면 true.
+// 출처: src/templates/worker/db.ts.tpl:1176-1186
+function _isValidInVariant(registrySql, debugSql) {
+    if (!debugSql || typeof debugSql !== 'string') return false;
+    const normRegistry = _normalizeInClauses(registrySql);
+    // debugSql 에도 최소한의 정규화 적용 (공백·키워드·IN 절)
+    let s = debugSql.replace(/\s+/g, ' ').trim();
+    s = s.replace(/\s*,\s*/g, ', ');
+    s = s.replace(/\s*\(\s*/g, ' (').replace(/\s*\)\s*/g, ') ');
+    s = s.replace(/\s+/g, ' ').trim();
+    s = _normalizeInClauses(s);
+    return normRegistry === s;
+}
+
+// read batch 는 SELECT 만 허용한다.
+// 출처: src/templates/worker/db.ts.tpl:1123-1135 (_isReadOnlySelectSql)
+function _isReadOnlySelectSql(s) {
+    const raw = (s || '').replace(/^\uFEFF/, '').trimStart();
+    const normalized = stripStringsAndComments(raw).replace(/\s+/g, ' ').trim().toUpperCase();
+    const op = detectPrimaryOp(normalized);
+    if (op === 'SELECT') {
+        // `/*!write*/` 는 replica 지연 회피를 위해 primary 로 보낸다.
+        return !/^\/\*!\s*write\s*\*\//i.test(raw);
+    }
+    // INSERT/UPDATE/DELETE/UNKNOWN → 쓰기(또는 안전하지 않은 분류)로 취급
+    return false;
+}
+
+// ─────────────────────────────────────────────────────────────
 // DB 프록시 핸들러 (serve.js와 동일한 보안 레이어)
 // ─────────────────────────────────────────────────────────────
 async function handleDbProxy(req, res, dbType, dbConfig, _logSec, _allowlist, _queryRegistry, _onLearn, distRoot, proxyMode) {
@@ -574,6 +615,156 @@ async function handleDbProxy(req, res, dbType, dbConfig, _logSec, _allowlist, _q
     }
     body = vr.body;
 
+    // ── _batchRead: 다중 SELECT 를 한 요청으로 처리 ──────────────
+    //   클라이언트 bootstrap.js.tpl:2051-2064 `_enqueueReadBatch()` 가 SELECT 2건 이상을
+    //   즉시 { _batchRead: [...] } 로 묶어 보낸다. 이 분기가 없으면 아래 400 으로 떨어진다.
+    //   정본: src/templates/worker/db.ts.tpl:3148-3299 (5-batch)
+    //   응답 형태 { ok: true, results: [{ ok: true, value: DbResult }, ...] } — 순서·개수 보존.
+    const _batchReadArr = body._batchRead;
+    if (Array.isArray(_batchReadArr) && _batchReadArr.length > 0) {
+        // 허용 키 검증 — db.ts.tpl:3151 과 동일
+        const _batchKeyOk = Object.keys(body).every((k) => k === '_batchRead' || k === '_jwt');
+        if (!_batchKeyOk) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: 'read batch 요청에 허용되지 않은 필드가 있습니다.' }));
+            return;
+        }
+        // 상한 — db.ts.tpl:3155-3158 과 동일
+        const _MAX_DB_READ_BATCH = 32;
+        if (_batchReadArr.length > _MAX_DB_READ_BATCH) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: 'read batch too large' }));
+            return;
+        }
+        // dev 는 learn 모드: 미등록 queryId 는 _debugSql 로 폴백하고 학습 기록한다.
+        const outerJwtB = typeof body._jwt === 'string' && body._jwt ? body._jwt : '';
+        const stmts = [];
+        for (let _bi = 0; _bi < _batchReadArr.length; _bi++) {
+            const rawSub = _batchReadArr[_bi];
+            if (!rawSub || typeof rawSub !== 'object') {
+                res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: 'batch item malformed' }));
+                return;
+            }
+            // outer JWT 상속 — db.ts.tpl:3175
+            const subPl = { ...rawSub };
+            if (outerJwtB && subPl._jwt === undefined) subPl._jwt = outerJwtB;
+
+            const queryIdB = subPl.queryId;
+            const paramsB = Array.isArray(subPl.params) ? subPl.params : [];
+            const _debugSqlB = typeof subPl._debugSql === 'string' ? subPl._debugSql : undefined;
+            const sqlRawB = typeof subPl.sql === 'string' ? subPl.sql : undefined;
+            let sqlB;
+
+            if (queryIdB) {
+                const foundB = _queryRegistry ? _queryRegistry.get(queryIdB) : null;
+                if (foundB) {
+                    // IN 절 변형이면 파라미터 수가 맞는 _debugSql 을 사용 — db.ts.tpl:3185
+                    if (_debugSqlB && _debugSqlB !== foundB.sql && _isValidInVariant(foundB.sql, _debugSqlB)) {
+                        sqlB = _debugSqlB;
+                    } else {
+                        sqlB = foundB.sql;
+                    }
+                } else if (_debugSqlB) {
+                    // learn 폴백 — db.ts.tpl:3190-3192 (queryMode='learn')
+                    sqlB = _debugSqlB;
+                    try {
+                        _queryRegistry?.addSql(sqlB, { sources: [{ file: 'dev:learn', symbol: String(queryIdB) }] });
+                        if (typeof _onLearn === 'function') await _onLearn(_queryRegistry);
+                        console.log(`${ts()} ${C.cyan}[Query]${C.reset} 새 쿼리 학습(batch): ${queryIdB} (${sqlB.slice(0, 80)}...)`);
+                    } catch (e) {
+                        console.warn(`${ts()} ${C.yellow}[Query]${C.reset} 학습 기록 실패: ${e.message}`);
+                    }
+                } else {
+                    console.warn(`${ts()} ${C.yellow}[Query ✗]${C.reset} 등록되지 않은 queryId(batch): ${queryIdB}`);
+                    res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ ok: false, error: '등록되지 않은 쿼리입니다. dev 모드에서 학습 후 재빌드 하세요.' }));
+                    return;
+                }
+            } else if (typeof sqlRawB === 'string') {
+                sqlB = sqlRawB;
+            } else {
+                res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: 'batch item needs queryId or sql' }));
+                return;
+            }
+
+            // SQL 검증 — db.ts.tpl:3209-3222
+            const sqlCheckB = validateSql(sqlB);
+            if (!sqlCheckB.ok) {
+                _logSec?.({ type: 'sql_inject', ip, path: '/api/_dokkebi/db', detail: (sqlCheckB.reason || '') + ' | ' + sqlB?.slice(0, 100) });
+                res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: sqlCheckB.reason, code: 'SQL_BLOCKED' }));
+                return;
+            }
+            if (_allowlist) {
+                const strictB = String(process.env.DOKKEBI_SQL_STRICT || 'false').toLowerCase() === 'true';
+                const alCheckB = validateSqlAllowlist(sqlB, _allowlist, { strict: strictB });
+                if (!alCheckB.allowed) {
+                    _logSec?.({ type: 'sql_blocked', ip, path: '/api/_dokkebi/db', detail: (alCheckB.reason || '') + ' | ' + sqlB?.slice(0, 100) });
+                    res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ ok: false, error: alCheckB.reason, code: 'SQL_BLOCKED' }));
+                    return;
+                }
+            }
+            if (!_isReadOnlySelectSql(sqlB)) {
+                _logSec?.({ type: 'sql_blocked', ip, path: '/api/_dokkebi/db', detail: 'batch item is not read-only SELECT' });
+                res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: 'read batch may only contain SELECT statements' }));
+                return;
+            }
+            stmts.push({
+                sql: sqlB,
+                params: paramsB,
+                queryId: queryIdB,
+                dbgState: _debugSqlB === undefined ? 'none' : (_debugSqlB === sqlB ? 'same-as-sent-sql' : 'differs-from-sent-sql'),
+            });
+        }
+
+        // 순서 보존 실행 — worker 의 D1.batch 와 동일하게 **전체 실패**로 처리한다.
+        //   db.ts.tpl:3273 `await _batchSession.db.batch(...)` 는 한 stmt 가 실패하면
+        //   throw 되어 catch 블록(db.ts.tpl:3882-3887)의 { ok:false, error } 로 귀결된다.
+        //   (부분 실패 {ok:false} 를 results 에 섞으면 클라이언트의 ok 개수 검사를 통과해
+        //    조용히 빈 결과가 캐시되므로 정본과 다르게 동작한다.)
+        console.log(`${ts()} ${C.blue}[DB]${C.reset} ${C.gray}BATCH_READ n=${stmts.length}${C.reset}`);
+        let batchResponsePayload;
+        try {
+            const outResults = [];
+            for (const st of stmts) {
+                let result;
+                try {
+                    result = await proxyDbQuery(dbType, dbConfig, st.sql, st.params);
+                } catch (itemErr) {
+                    // 실패한 stmt 의 바인딩 정보를 보존해 위 catch 에서 진단한다.
+                    itemErr.__sql = st.sql;
+                    itemErr.__params = st.params.length;
+                    itemErr.__bind = `queryId=${st.queryId || '-'} _debugSql=${st.dbgState}`;
+                    throw itemErr;
+                }
+                outResults.push({
+                    ok: true,
+                    value: {
+                        rows: result.rows || [],
+                        affected: result.affected ?? 0,
+                        lastInsertId: result.lastInsertId ?? 0,
+                    },
+                });
+            }
+            console.log(`${ts()} ${C.green}[DB ✓]${C.reset} batch rows=${outResults.reduce((a, r) => a + (r.value.rows?.length ?? 0), 0)}`);
+            batchResponsePayload = { ok: true, results: outResults };
+        } catch (e) {
+            const _qCount = (String(e.__sql ?? '').match(/\?/g) || []).length;
+            console.error(`${ts()} ${C.red}[DB ✗]${C.reset} batch: ${e.message}`);
+            if (e.__bind) console.error(`${ts()} ${C.red}[DB ✗ bind]${C.reset} placeholders=${_qCount} params=${e.__params} ${e.__bind}`);
+            batchResponsePayload = { ok: false, error: sanitizeDbError(e) };
+        }
+
+        const encRespB = encryptResponse(session, batchResponsePayload);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(encRespB));
+        return;
+    }
+
     // Query Registry 분기 — { queryId, params, _debugSql } 또는 { sql, params }
     //   dev 모드는 기본 learn: queryId 가 없거나 미등록이면 _debugSql/sql 로
     //   폴백하며, 새 shape 는 .dokkebi/query-registry.learned.json 에 자동 기록.
@@ -582,7 +773,15 @@ async function handleDbProxy(req, res, dbType, dbConfig, _logSec, _allowlist, _q
     if (body.queryId && _queryRegistry) {
         const entry = _queryRegistry.get(body.queryId);
         if (entry) {
-            sql = entry.sql;
+            // _debugSql 이 있고 IN 절 변형이면 실제 파라미터 수가 맞는 _debugSql 을 사용.
+            // 레지스트리의 정규화된 SQL 은 IN (?) 형태로 파라미터 1개만 포함하므로,
+            // 런타임 IN 절 크기가 다를 때 _debugSql 로 대체해야 실행이 성공한다.
+            // 출처: src/templates/worker/db.ts.tpl:3703-3707
+            if (body._debugSql && body._debugSql !== entry.sql && _isValidInVariant(entry.sql, body._debugSql)) {
+                sql = body._debugSql;
+            } else {
+                sql = entry.sql;
+            }
         } else if (body._debugSql) {
             sql = body._debugSql;
             try {
@@ -639,7 +838,15 @@ async function handleDbProxy(req, res, dbType, dbConfig, _logSec, _allowlist, _q
         console.log(`${ts()} ${C.green}[DB ✓]${C.reset} rows=${result.rows?.length ?? 0} affected=${result.affected ?? 0}`);
         responsePayload = { ok: true, value: result };
     } catch (e) {
+        // 파라미터 바인딩 실패 진단 — 로그가 100자에서 잘려 IN 절 변형을 알 수 없으므로
+        //   실패 시에만 SQL 전문과 바인딩 개수/출처를 남긴다 (민감값은 개수만).
+        const _qCount = (String(sql).match(/\?/g) || []).length;
+        const _dbgState = body._debugSql === undefined
+            ? 'none'
+            : (body._debugSql === sql ? 'same-as-sent-sql' : 'differs-from-sent-sql');
         console.error(`${ts()} ${C.red}[DB ✗]${C.reset} ${e.message}`);
+        console.error(`${ts()} ${C.red}[DB ✗ bind]${C.reset} placeholders=${_qCount} params=${params.length} queryId=${body.queryId || '-'} _debugSql=${_dbgState}`);
+        console.error(`${ts()} ${C.gray}[DB ✗ sql] ${String(sql).replace(/\s+/g, ' ')}${C.reset}`);
         responsePayload = { ok: false, error: sanitizeDbError(e) };
     }
 
@@ -946,7 +1153,8 @@ export async function runDev(src, options = {}) {
         migrationSql,
         pluginHostCode,
         pluginVmBridge,
-        queryLearn: true,
+        // dev 기본값은 ON. 명시적 `security.queryRegistry.learn: false` 는 존중한다.
+        queryLearn: resolveQueryLearn(dokConfig, { mode: 'dev' }).enabled,
         logging: dokConfig?.logging,
         payloadWireClient,
     });

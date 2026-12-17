@@ -210,6 +210,8 @@ Flow:
 3. All subsequent SELECT/UPDATE/DELETE are verified (verify) or auto-injected (inject) with `WHERE user_id = ?`
 4. INSERT validates `user_id` column matches session tenant
 
+Tenant verification evaluates every table occurrence separately, including CTE/subquery bodies and the outer statement, so a CTE cannot mask the outer table.
+
 Details: [docs/design/TENANT_POLICY.md](docs/design/TENANT_POLICY.md)
 
 ### 3.2 Authorization Policy — Operation-level authorization (new in v5.3)
@@ -502,7 +504,18 @@ Tenant Policy handles "isolation within the same tenant" only. **Role-based perm
 
 ### 4.2 🟡 Query Registry `auto` mode defense limits
 
-In default `auto` mode, unregistered queryIds still execute via `_debugSql` fallback → SQL shape protection is effectively off.
+In default `auto` mode, unregistered queryIds can execute via `_debugSql` fallback when the client
+sends it → SQL shape protection is effectively off for those requests.
+
+Production builds default to `security.queryRegistry.learn: false`, so the client does **not** send
+`_debugSql` (except for `IN (?)` parameter-count variants, which the server validates against the
+registered shape). `dok dev` defaults to `true`. Opt in explicitly only for diagnosis:
+
+```js
+export default {
+  security: { queryRegistry: { learn: true } },
+};
+```
 
 For full protection:
 ```js

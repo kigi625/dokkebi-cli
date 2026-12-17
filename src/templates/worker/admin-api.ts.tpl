@@ -6,7 +6,7 @@ function _internalDb(env: any): D1Database {
   const b = env && (env as any)[_DOKKEBI_INTERNAL_BINDING];
   return (b as D1Database) || (env && _internalDb(env));
 }
-// @dokkebi-version: 5
+// @dokkebi-version: 6
 // worker/api/_dokkebi/_panel/[[path]].ts
 // Cloudflare Pages Function — 관제 어드민 API (서브패스 캐치올)
 // POST /api/_dokkebi/_panel/auth          → 비밀번호 인증 → 토큰 발급
@@ -377,7 +377,7 @@ export const onRequest: PagesFunction<Env> = async (ctx) => {
           }
         } catch {}
         try {
-          const r = await db.prepare(`SELECT ip, COUNT(*) as cnt FROM "_dokkebi_security" WHERE ts >= datetime('now','-10 minutes') AND ip <> '' AND type <> 'query_fallback' GROUP BY ip HAVING cnt >= 5 ORDER BY cnt DESC LIMIT 50`).all();
+          const r = await db.prepare(`SELECT ip, COUNT(*) as cnt FROM "_dokkebi_security" WHERE ts >= datetime('now','-10 minutes') AND ip <> '' AND type IN ('hmac_fail','replay_attempt','session_invalid','sql_inject','sql_blocked','raw_sql_blocked','query_not_registered','tenant_policy_violation','tenant_reject','login_fail','login_rate_limited','attest_failed','capability_denied','mutation_budget','panel_ip_block','rate_limit') GROUP BY ip HAVING cnt >= 5 ORDER BY cnt DESC LIMIT 50`).all();
           const stmts = [];
           for (const row of (r.results||[])) {
             stmts.push(db.prepare('INSERT INTO ' + insTbl + ` (key,kind,reason,score,expires_at,created_at) VALUES (?,'ip',?,?,?,?) ON CONFLICT(key,kind) DO UPDATE SET reason=excluded.reason,score=excluded.score,expires_at=excluded.expires_at`).bind(String(row.ip),'security-fail: '+row.cnt+' events/10m',Math.min(1,Number(row.cnt)/20),now+ttl30m,now));

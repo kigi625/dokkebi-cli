@@ -24,6 +24,7 @@
     "errMigrate": "[dokkebi] ❌ 마이그레이션 실패:",
     "errLang": "[dokkebi] lang 실패:",
     "errSecurity": "[dokkebi] security 실패:",
+    "errDoctor": "[dokkebi] doctor 실패:",
     "cmd": {
       "create": "새 dokkebi 프로젝트를 인터랙티브 CLI로 생성합니다 (Nuxt 스타일)",
       "build": "백엔드를 QuickJS WASM으로 빌드하고 프론트엔드와 통합합니다",
@@ -34,7 +35,8 @@
       "update": "기존 프로젝트에 dokkebi 최신 버전 업데이트 적용 (worker 파일 + 시스템 테이블)",
       "policyScaffold": "모델 + 컨트롤러 정적 분석으로 Tenant/Authorization Policy 자동 생성 (dokkebi.config.js 에 삽입)",
       "lang": "CLI 언어를 변경합니다 (한국어, English, 日本語 등 12개 언어 지원)",
-      "security": "dokkebi.config.js 의 보안 옵트인 상태를 요약합니다 (빌드 없이)"
+      "security": "dokkebi.config.js 의 보안 옵트인 상태를 요약합니다 (빌드 없이)",
+      "doctor": "오래된 워커·누락된 시크릿·설정 드리프트·preview 오리진을 진단합니다 (읽기 전용)"
     },
     "opt": {
       "frontend": "프론트엔드 프레임워크 (react | vue)",
@@ -65,7 +67,9 @@
       "dryRun": "실제 변경 없이 변경될 내용만 확인",
       "force": "확인 없이 즉시 적용",
       "skipCliUpdate": "CLI(npm) 자체 업데이트 생략, 프로젝트 파일만 업데이트",
-      "dryRunPolicy": "실제 파일을 수정하지 않고 결과만 미리보기"
+      "dryRunPolicy": "실제 파일을 수정하지 않고 결과만 미리보기",
+      "doctorJson": "기계 판독용 JSON 출력 (--strict 없이는 항상 종료코드 0)",
+      "doctorStrict": "--json 을 써도 차단 문제가 있으면 종료코드 1"
     }
   },
   "help": {
@@ -83,6 +87,7 @@
       "deploy": "dokkebi deploy [src]     Cloudflare Pages에 자동 배포 (서버리스 모드)",
       "migrate": "dokkebi migrate [src]    DB 마이그레이션 실행 (backend/db/migrations/)",
       "update": "dokkebi update [src]     기존 프로젝트에 최신 버전 업데이트 적용",
+      "doctor": "dokkebi doctor [src]     워커 노후화·시크릿 누락·설정 드리프트 진단",
       "policy": "dokkebi policy:scaffold  모델/컨트롤러 분석으로 Tenant/Authz Policy 자동 생성",
       "security": "dokkebi security [src]   보안 옵트인 설정 요약 (dokkebi.config.js)",
       "lang": "dokkebi lang [code]      CLI 언어 변경 (ko/en/ja/zh/de/es/fr/it/ru/vi/th/pt)",
@@ -93,6 +98,7 @@
       "exServe": "dokkebi serve                # 서버 모드 (포트: 5174, 프로덕션)",
       "exDeploy": "dokkebi deploy               # Cloudflare Pages 배포 (서버리스 모드)",
       "exUpdate": "dokkebi update               # 기존 프로젝트 최신 버전 적용",
+      "exDoctor": "dokkebi doctor               # 프로젝트 상태 진단 (읽기 전용)",
       "exSecurity": "dokkebi security             # 현재 폴더 보안 설정 요약",
       "exSecurityStatus": "dokkebi security --status     # 텍스트만 (CI)",
       "exDryRun": "dokkebi update --dry-run     # 변경 내용만 확인 (실제 변경 없음)",
@@ -668,6 +674,63 @@
       "policyModePattern": "policy.mode 패턴 없음",
       "authorizationModePattern": "authorization.mode 패턴 없음",
       "bundleEncryptPattern": "bundleEncrypt: 패턴 없음."
+    }
+  },
+  "doctor": {
+    "header": "🩺 doctor",
+    "noConfig": "dokkebi.config.js 를 찾을 수 없습니다 — dokkebi 프로젝트 안에서 실행하세요.",
+    "noManagedFiles": "관리 대상 워커 파일이 없습니다 (server 모드 프로젝트?)",
+    "noRequiredSecret": "현재 설정에 필요한 시크릿이 없습니다",
+    "noBuildOutput": "빌드 산출물(dist/ 또는 functions/)이 없습니다",
+    "statusPass": "PASS",
+    "statusWarn": "WARN",
+    "statusFail": "FAIL",
+    "statusSkip": "SKIP",
+    "summary": "요약: 오류 {errors}건, 경고 {warnings}건, 정보 {infos}건",
+    "blocking": "차단 문제가 있습니다 — 배포 전에 해결하세요 (종료코드 1).",
+    "ok": "차단 문제가 없습니다.",
+    "secretPresent": "설정됨",
+    "secretMissing": "미설정",
+    "gitNotRepo": "git 저장소가 아닙니다 — 미커밋 변경 검사를 건너뜁니다.",
+    "previewSnippet": "snippet:",
+    "staleWorkerItem": "{file} — 설치됨 v{installed} → 현재 v{current}",
+    "staleWorkerFix": "dok update && dok build",
+    "missingSecretItem": "{name} — {reason}",
+    "missingSecretFix": ".env (또는 Cloudflare Pages Secret) 에 {name} 을 설정하세요",
+    "driftItem": "{key} = {current} → 권장 {recommended}",
+    "uncommittedItem": "{path} ({status}) — 커밋되지 않음",
+    "uncommittedFix": "변경을 커밋하거나 되돌린 뒤 dok build 를 실행하세요",
+    "previewItem": "{pattern} 이 security.cors.allowedOrigins 에 포함되어 있지 않습니다",
+    "previewFix": "preview 배포 오리진을 security.cors.allowedOrigins 에 추가하세요",
+    "buildItem": "{artifact} 가 {source} 보다 오래되었습니다",
+    "buildFix": "dok build 로 빌드 산출물을 갱신하세요",
+    "summaryStale": "오래된 관리 대상 워커 파일 {count}건",
+    "summaryStaleOk": "관리 대상 워커 파일 {count}건 모두 최신",
+    "summarySecretMissing": "필수 시크릿 {count}건 미설정",
+    "summarySecretOk": "필수 시크릿 {count}건 모두 설정됨",
+    "summaryUncommitted": "미커밋 worker/config 변경 {count}건",
+    "summaryDrift": "production 권장보다 약한 설정 {count}건",
+    "summaryDriftOk": "보안 설정이 production 권장과 일치합니다",
+    "summaryPreviewOk": "preview 배포 오리진이 security.cors.allowedOrigins 에 포함되어 있습니다",
+    "summaryPreviewWarn": "{pattern} 이 security.cors.allowedOrigins 에 포함되어 있지 않습니다",
+    "summaryStaleBuild": "소스보다 오래된 빌드 산출물 {count}건",
+    "summaryBuildOk": "빌드 산출물이 최신입니다",
+    "reason": {
+      "jwt": "authorization / auth.login 이 활성화됨 (JWT 서명·검증에 필요)",
+      "capability": "security.capabilities.enabled = true (Signed Unlock Token 서명키)",
+      "panel": "관제 패널이 노출됨 (미설정 시 패널이 503으로 비활성화)"
+    },
+    "fix": {
+      "jwt": ".env 또는 Cloudflare Pages Secret 에 JWT_SECRET (32+ bytes) 을 설정하세요",
+      "capability": ".env 또는 Cloudflare Pages Secret 에 DOKKEBI_CAPABILITY_SECRET (32+ bytes) 을 설정하세요",
+      "adminPassword": ".env 또는 Cloudflare Pages Secret 에 DOKKEBI_ADMIN_PASSWORD (20+ chars) 을 설정하세요"
+    },
+    "checkNames": {
+      "staleWorker": "관리 대상 워커 파일",
+      "missingSecret": "필수 시크릿",
+      "configDrift": "보안 설정 드리프트",
+      "previewOrigin": "Preview 배포 오리진",
+      "buildFreshness": "빌드 최신성"
     }
   }
 }

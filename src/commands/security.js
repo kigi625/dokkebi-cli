@@ -15,6 +15,7 @@ import { normalizePolicyConfig } from '../core/policyEngine.js';
 import { normalizeAuthorizationConfig } from '../core/authorizationPolicy.js';
 import { runSecurityInteractive } from './securityInteractive.js';
 import { collectSecurityAudit, formatSecurityAudit } from '../core/securityAudit.js';
+import { formatSecretsReport, scanSecrets } from '../core/secretScan.js';
 import { isBundleEncryptEnabled } from '../core/buildWasm.js';
 import { t } from '../i18n/index.js';
 
@@ -110,18 +111,35 @@ export async function runSecurityStatus(src = '.') {
 /**
  * 읽기 전용 보안 감사 (dok security --audit)
  * @param {string} src
- * @param {{ json?: boolean }} [options]
+ * @param {{ json?: boolean, secretsOnly?: boolean }} [options]
  */
 export async function runSecurityAudit(src = '.', options = {}) {
     const sourceRoot = path.resolve(process.cwd(), src);
+
+    // --secrets-only 는 설정 감사(config load, worker 검사 등)를 건너뛰고
+    // 시크릿 스캔만 실행한다 — CI/pre-commit 에서 빠르게 돌리기 위한 경로.
+    if (options.secretsOnly === true) {
+        const secrets = await scanSecrets(sourceRoot);
+        if (options.json === true) {
+            console.log(JSON.stringify({ secrets }, null, 2));
+        } else {
+            console.log(formatSecretsReport(secrets));
+        }
+        if ((secrets.counts?.error || 0) > 0) process.exitCode = 1;
+        return;
+    }
+
     const report = await collectSecurityAudit(sourceRoot);
     if (options.json === true) {
+        // --json 은 항상 유효한 JSON 을 출력한다 (기존 전체 리포트 + secrets 섹션).
         console.log(JSON.stringify(report, null, 2));
     } else {
         console.log(formatSecurityAudit(report));
     }
     // CI 에서 사용할 수 있도록 error 가 있으면 실패 코드.
     if (report.counts.error > 0) process.exitCode = 1;
+    // 시크릿 노출(error) 도 실패로 처리한다.
+    if ((report.secrets?.counts?.error || 0) > 0) process.exitCode = 1;
 }
 
 async function _readDotEnv(root) {
@@ -297,7 +315,7 @@ export async function runSecurityFix(sourceRoot, options = {}) {
 
 /**
  * @param {string} src
- * @param {{ status?: boolean, interactive?: boolean, audit?: boolean, json?: boolean }} [options]
+ * @param {{ status?: boolean, interactive?: boolean, audit?: boolean, json?: boolean, secretsOnly?: boolean }} [options]
  */
 export async function runSecurity(src = '.', options = {}) {
     const sourceRoot = path.resolve(process.cwd(), src);
@@ -315,7 +333,10 @@ export async function runSecurity(src = '.', options = {}) {
     }
 
     if (options.audit === true) {
-        await runSecurityAudit(sourceRoot, { json: options.json === true });
+        await runSecurityAudit(sourceRoot, {
+            json: options.json === true,
+            secretsOnly: options.secretsOnly === true,
+        });
         return;
     }
 

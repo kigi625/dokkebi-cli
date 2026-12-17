@@ -22,6 +22,7 @@ import {
     verifyTenantPolicy,
     injectTenantPolicy,
     normalizePolicyConfig,
+    extractTableRefs,
     _resolveTenantClaim,
 } from '../src/core/policyEngine.js';
 import { validateSqlAllowlist } from '../src/core/sqlAllowlist.js';
@@ -600,6 +601,67 @@ test('verifyTenantPolicy: 중첩 서브쿼리도 자체 테넌트 필터를 요�
         ['SELECT * FROM (SELECT * FROM posts WHERE posts.user_id = ?) p', ['u1']],
     ]) {
         assert.equal(verifyTenantPolicy(sql, params, ctx, policy).ok, true, sql);
+    }
+});
+
+test('verifyTenantPolicy: CTE 본문과 같은 테이블을 참조하는 바깥 문도 검증한다 (dedupe 우회 회귀)', () => {
+    const policy = normalizePolicyConfig({
+        enabled: true,
+        mode: 'verify',
+        strict: true,
+        claim: 'user_id',
+        tables: {
+            posts: { tenantColumn: 'user_id', mode: 'enforce' },
+            users: { tenantColumn: 'user_id', mode: 'enforce' },
+        },
+    });
+    const ctx = { user_id: 'u1' };
+
+    // 참조는 이름/별칭/키워드가 같아도 모두 남아야 한다 (CTE 스코프는 offset 으로 구분).
+    assert.equal(extractTableRefs('SELECT * FROM posts WHERE user_id = ?').length, 1);
+    assert.equal(
+        extractTableRefs('WITH x AS (SELECT 1 FROM posts WHERE user_id = ?) SELECT * FROM posts').length,
+        2,
+    );
+    assert.equal(
+        extractTableRefs('SELECT * FROM posts, users WHERE posts.user_id = ? AND users.user_id = ?').length,
+        2,
+    );
+
+    for (const [sql, params] of [
+        ['WITH x AS (SELECT 1 FROM posts WHERE user_id = ?) SELECT * FROM posts', ['u1']],
+        ['WITH x AS (SELECT 1 FROM posts WHERE user_id = ?) DELETE FROM posts', ['u1']],
+    ]) {
+        const r = verifyTenantPolicy(sql, params, ctx, policy);
+        assert.equal(r.ok, false, sql);
+        assert.ok(r.code === 'NO_WHERE' || r.code === 'NO_TENANT_FILTER', sql + ' → ' + r.code);
+    }
+
+    for (const [sql, params] of [
+        ['WITH x AS (SELECT 1 FROM posts WHERE user_id = ?) SELECT * FROM posts WHERE user_id = ?', ['u1', 'u1']],
+        ['WITH u AS (SELECT id FROM users WHERE user_id = ?) SELECT * FROM posts JOIN u ON u.id = posts.id WHERE posts.user_id = ?', ['u1', 'u1']],
+    ]) {
+        assert.equal(verifyTenantPolicy(sql, params, ctx, policy).ok, true, sql);
+    }
+});
+
+test('injectTenantPolicy: CTE 로 바깥 문 필터를 숨길 수 없다 (주입 또는 거부)', () => {
+    const policy = normalizePolicyConfig({
+        enabled: true, mode: 'inject', strict: true, claim: 'user_id',
+        tables: { posts: { tenantColumn: 'user_id', mode: 'inject' } },
+    });
+    const ctx = { user_id: 'u1' };
+
+    for (const [sql, params] of [
+        ['WITH x AS (SELECT 1 FROM posts WHERE user_id = ?) SELECT * FROM posts', ['u1']],
+        ['WITH x AS (SELECT 1 FROM posts WHERE user_id = ?) DELETE FROM posts', ['u1']],
+    ]) {
+        const r = injectTenantPolicy(sql, params, ctx, policy, { strict: true });
+        // fail closed: 원본을 그대로 통과시키지 않는다.
+        assert.notEqual(r.ok && r.injected === false, true, sql);
+        if (r.ok) {
+            assert.equal(verifyTenantPolicy(r.sql, r.params, ctx, policy, { strict: true }).ok, true, sql);
+        }
     }
 });
 

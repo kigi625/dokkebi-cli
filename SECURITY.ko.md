@@ -210,6 +210,8 @@ policy: {
 3. 이후 모든 SELECT/UPDATE/DELETE 는 `WHERE user_id = ?` 가 있는지 검증(verify) 또는 자동 주입(inject)
 4. INSERT 는 `user_id` 컬럼 값이 세션 테넌트와 일치하는지 검증
 
+테넌트 검증은 CTE/서브쿼리 본문과 바깥 문을 포함한 모든 테이블 참조를 개별적으로 평가하므로, CTE 로 바깥 테이블을 가릴 수 없다.
+
 자세한 내용: [docs/design/TENANT_POLICY.md](docs/design/TENANT_POLICY.md)
 
 ### 3.2 Authorization Policy — 연산-레벨 인가 (v5.3 신규)

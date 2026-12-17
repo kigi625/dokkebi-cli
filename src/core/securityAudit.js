@@ -15,6 +15,7 @@ import {
     normalizeAuthorizationConfig,
     resolveJwtSecret,
 } from './authorizationPolicy.js';
+import { scanSecrets, formatSecretsReport } from './secretScan.js';
 
 function _parseEnv(text) {
     const out = {};
@@ -81,6 +82,14 @@ export function checkProductionPreflight({
  *   findings: Array<{ severity: 'error'|'warn'|'info', id: string, title: string, fix?: string }>,
  *   counts: { error: number, warn: number, info: number },
  *   envNames: { jwt: string|null },
+ *   secrets: {
+ *     findings: Array<{ file: string, line: number, kind: string, severity: string, maskedPreview: string }>,
+ *     scannedFiles: number,
+ *     skipped: number,
+ *     skippedFiles: Array<{ file: string, reason: string }>,
+ *     counts: { error: number, warn: number, info: number },
+ *     truncated: boolean,
+ *   },
  * }>}
  */
 export async function collectSecurityAudit(sourceRoot) {
@@ -88,10 +97,13 @@ export async function collectSecurityAudit(sourceRoot) {
     const findings = [];
     const add = (severity, id, title, fix) => findings.push({ severity, id, title, fix });
 
+    // 설정이 안전해 보여도 값이 새어 나갔을 수 있다 → 소스/커밋 대상 .env 스캔.
+    const secrets = await scanSecrets(root);
+
     const raw = await loadDokkebiConfigMerged(root, { quiet: true });
     if (!raw || Object.keys(raw).length === 0) {
         add('error', 'config.missing', 'dokkebi.config.js 를 찾을 수 없습니다.', '프로젝트 루트에서 실행하거나 설정 파일을 생성하세요.');
-        return _finalize(root, findings, { jwt: null });
+        return _finalize(root, findings, { jwt: null }, secrets);
     }
 
     const envFile = _parseEnv(await _readText(path.join(root, '.env')));
@@ -272,13 +284,26 @@ export async function collectSecurityAudit(sourceRoot) {
         add('info', 'webauthn.preview', "WebAuthn 은 아직 서버측 강제가 구현되지 않았습니다 — 인가/테넌트 정책으로 대체하세요.");
     }
 
-    return _finalize(root, findings, { jwt: jwt.source });
+    return _finalize(root, findings, { jwt: jwt.source }, secrets);
 }
 
-function _finalize(sourceRoot, findings, extra) {
+function _finalize(sourceRoot, findings, extra, secrets) {
     const counts = { error: 0, warn: 0, info: 0 };
     for (const f of findings) counts[f.severity] += 1;
-    return { sourceRoot, findings, counts, envNames: { jwt: extra?.jwt ?? null } };
+    return {
+        sourceRoot,
+        findings,
+        counts,
+        envNames: { jwt: extra?.jwt ?? null },
+        secrets: secrets || {
+            findings: [],
+            scannedFiles: 0,
+            skipped: 0,
+            skippedFiles: [],
+            counts: { error: 0, warn: 0, info: 0 },
+            truncated: false,
+        },
+    };
 }
 
 const ICON = { error: '❌', warn: '⚠️ ', info: 'ℹ️ ' };
@@ -296,6 +321,9 @@ export function formatSecurityAudit(report) {
         lines.push(`  ${ICON[f.severity] || '•'} [${f.id}] ${f.title}`);
         if (f.fix) lines.push(`       → ${f.fix}`);
     }
+    // ── 시크릿 스캔 섹션 (신규) ─────────────────────────────────
+    lines.push('');
+    lines.push(formatSecretsReport(report.secrets));
     lines.push('');
     lines.push(`Summary: ${report.counts.error} error(s), ${report.counts.warn} warning(s), ${report.counts.info} info`);
     const showPreset = report.findings.some((f) => f.severity === 'error' || f.id === 'level.unset' || f.id === 'level.notStrict');

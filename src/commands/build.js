@@ -36,6 +36,7 @@ import { getHardeningFlags } from '../core/hardeningFlags.js';
 import { runSeoPipeline } from '../core/seo/index.js';
 import { purgeBuildArtifactsFromDist } from '../core/buildArtifactPurge.js';
 import { buildWireRuntimeJson, emitPayloadWireTs, disabledWireRuntimeJson, collectPreviousForwards } from '../core/payloadWireRuntime.js';
+import { resolveQueryLearn, formatQueryLearnLog } from '../core/queryLearn.js';
 import { t } from '../i18n/index.js';
 
 const DEFAULT_OUTPUT = 'dist';
@@ -1549,20 +1550,23 @@ export async function runBuild(src, options = {}) {
     }
 
     // ── Step 5: Opaque Handle 부트스트랩 HTML 주입 ─────────
-    //   queryLearn:
-    //     - 기본(auto 모드): true — 클라이언트가 queryId + _debugSql 모두 전송.
-    //       서버는 queryId 로 매칭되면 우선 사용, 미등록이면 _debugSql 로 fallback.
-    //       → 학습 누락/shape 차이에도 첫 요청이 성공하며 불필요한 403 제거.
-    //     - strict 모드(opt-in): false — _debugSql 제외. 서버는 미등록 쿼리 차단.
-    //       SQL 문자열이 네트워크에 노출되지 않음 (암호화 채널 안이지만 방어 깊이↑).
-    //       활성화: dokkebi.config.js 에 queryRegistry.strict: true
+    //   queryLearn (SQL allowlist 학습/디버그 모드 — 클라이언트가 _debugSql 를 서버로 전송):
+    //     - 프로덕션 빌드 기본값: false (dev=true, prod=false 문서 규칙).
+    //       learn 이 켜져 있으면 실행 SQL 평문이 서버로 나가 진단 로그에 남는다.
+    //     - 활성화: dokkebi.config.js 의 security.queryRegistry.learn: true (명시적 opt-in).
+    //       호환 별칭: security.queryLearn: true
+    //     - security.queryRegistry.learn: false 는 명시적 opt-out (dev 포함).
+    //     - queryRegistry.strict: true 가 함께 켜지면 strict 우선 (learn 무시).
+    //     - `dok dev` 기본값은 ON — src/commands/dev.js 가 resolveQueryLearn(..., { mode: 'dev' }) 사용.
     const queryStrict = !!(dokkebiConfig?.queryRegistry?.strict);
-    const queryLearnClient = !queryStrict;
+    const queryLearnResolved = resolveQueryLearn(effectiveConfig);
+    const queryLearnClient = queryLearnResolved.enabled;
     if (queryStrict) {
         console.log(t('build.queryRegistryStrict'));
     } else {
         console.log(t('build.queryRegistryAuto'));
     }
+    console.log(formatQueryLearnLog(queryLearnResolved));
 
     // ── Step 4d: SEO 자동 파이프라인 (zero-config) ─────────
     //   라우터 AST 스캔 → 페이지 메타 추론 → 정적 prerender → sitemap/robots → 리포트.

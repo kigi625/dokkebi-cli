@@ -9,6 +9,8 @@
 window.__DOKKEBI_BUILD_VER__ = '__DOKKEBI_PH_BUILD_VER__';
 // Query Registry 모드 힌트 (dev/learn 전용 — 서버에 _debugSql 포함)
 window.__DOKKEBI_QUERY_LEARN__ = __DOKKEBI_PH_BOOL_QUERY_LEARN__;
+// learn 모드일 때만 실행 SQL(_debugSql)을 서버로 동봉/재시도한다.
+var __DOKKEBI_QUERY_LEARN_MODE__ = window.__DOKKEBI_QUERY_LEARN__ === true;
 window.__DOKKEBI_CAPABILITY_GUARDS__ = "__DOKKEBI_PH_CAPABILITY_GUARDS__";
 
 // ═══════════════════════════════════════════════════════════
@@ -1433,10 +1435,13 @@ function _dokkebiScheduleVersionProbeForPath(path) {
       if (jwtDb) payload._jwt = jwtDb;
       return payload;
     }
-    // IN 절 정규화로 queryId 가 파라미터 수와 무관해졌으므로,
-    // 실제 SQL 을 항상 동봉하여 서버가 정확한 파라미터 수의 SQL 을 실행할 수 있게 한다.
+    // learn 모드에서만 실행 SQL(_debugSql)을 동봉한다 (미등록 쿼리 학습/폴백용).
+    // 예외: IN (?) 정규화 쿼리는 런타임 파라미터 수에 맞는 실제 SQL 이 필요하므로
+    //       off 에서도 동봉한다 — 서버는 registry 변형 검증(_isValidInVariant) 후에만 사용.
     // (AES-GCM 암호화 채널 내부이므로 평문 노출 없음)
-    payload._debugSql = sql;
+    if (__DOKKEBI_QUERY_LEARN_MODE__ || /\bIN\s*\(/i.test(sql)) {
+      payload._debugSql = sql;
+    }
     if (jwtDb) payload._jwt = jwtDb;
     return payload;
   }
@@ -1859,8 +1864,8 @@ function _dokkebiScheduleVersionProbeForPath(path) {
           return resultR3;
         }
 
-        if (isUnregisteredQuery && !payload._debugSql) {
-          // (a) 미등록 queryId — auto 모드 fallback 용 _debugSql 포함 재시도
+        if (isUnregisteredQuery && __DOKKEBI_QUERY_LEARN_MODE__ && !payload._debugSql) {
+          // (a) 미등록 queryId — learn/auto fallback 용 _debugSql 포함 재시도 (learn 모드 전용)
           console.warn('[dokkebi] 🔍 미등록 쿼리 → _debugSql 포함 재시도 (auto 모드 fallback)');
           const payloadR = { queryId: payload.queryId, params: payload.params, _debugSql: sql };
           const bodyR = await _encryptPayload(payloadR);
